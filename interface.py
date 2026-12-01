@@ -1,52 +1,33 @@
-<<<<<<< HEAD
-"""PONTE | Interface gráfica com webcam real (IA e voz ainda simuladas).
-=======
-"""PONTE | Interface gráfica com webcam, tradução simulada e voz local.
->>>>>>> 77017d18177235cca273849013d376c36475f3e8
+"""PONTE | Interface gráfica com webcam, tradução pelo Gemini e voz local.
 
-Execute com: python interface.py
-Requer: PySide6 e opencv-python
-
-<<<<<<< HEAD
-A webcam é mostrada na janela Qt. O Gemini e a voz permanecem
-independentes nesta fase e ainda NÃO reconhecem/traduzem sinais.
-=======
-A webcam é mostrada na janela Qt. As frases de demonstração são
-predefinidas e podem ser lidas pela síntese de voz do sistema.
->>>>>>> 77017d18177235cca273849013d376c36475f3e8
+Execute com: python interface.py (ou Iniciar_PONTE.bat no Windows).
+Usa AIService do ai_service.py e as dependências do requirements.txt.
+Vídeos só são enviados ao Gemini mediante acionamento da tradução manual
+ou ativação explícita da tradução automática.
 """
 
 from __future__ import annotations
 
 import sys
+import tempfile
 
 import cv2
+import numpy as np
 from datetime import datetime
 from pathlib import Path
-<<<<<<< HEAD
-
-from PySide6.QtCore import Qt, QRectF, QSize, QTimer
-from PySide6.QtGui import QColor, QFont, QIcon, QImage, QPainter, QPainterPath, QPixmap
-from PySide6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow,
-    QMessageBox, QPushButton, QSizePolicy, QVBoxLayout, QWidget, QInputDialog,
-)
-
-=======
 from time import monotonic
 
-from PySide6.QtCore import Qt, QRectF, QSettings, QThread, Signal
+from PySide6.QtCore import Qt, QRectF, QSettings, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QImage, QPainter, QPainterPath, QPixmap
 from PySide6.QtTextToSpeech import QTextToSpeech
 from PySide6.QtWidgets import (
-    QApplication, QBoxLayout, QFrame, QHBoxLayout, QLabel, QMainWindow,
+    QApplication, QBoxLayout, QCheckBox, QFrame, QHBoxLayout, QLabel, QMainWindow,
     QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget, QInputDialog,
 )
 
 if sys.platform == "win32":
     from cv2_enumerate_cameras import enumerate_cameras
 
->>>>>>> 77017d18177235cca273849013d376c36475f3e8
 BASE_DIR = Path(__file__).resolve().parent
 ASSETS_DIR = BASE_DIR / "assets"
 
@@ -63,11 +44,7 @@ C = {
 }
 
 STYLESHEET = f"""
-<<<<<<< HEAD
-QMainWindow, #root {{ background-color: {C['bg']}; }}
-=======
 QMainWindow, #root, QScrollArea {{ background-color: {C['bg']}; }}
->>>>>>> 77017d18177235cca273849013d376c36475f3e8
 QWidget {{ font-family: 'Segoe UI', 'Arial', sans-serif; color: {C['text']}; }}
 QFrame#card {{
     background-color: white;
@@ -189,16 +166,7 @@ class CameraPreview(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def show_frame(self, frame):
-<<<<<<< HEAD
-        """Converte um quadro BGR (OpenCV) para uma imagem independente do Qt."""
-        height, width = frame.shape[:2]
-        image = QImage(
-            frame.data, width, height, frame.strides[0], QImage.Format.Format_BGR888
-        ).copy()  # Copiar: o OpenCV reutiliza a memória do quadro seguinte.
-        self.pixmap = QPixmap.fromImage(image)
-=======
         self.pixmap = QPixmap.fromImage(frame)
->>>>>>> 77017d18177235cca273849013d376c36475f3e8
         self.live = True
         self.update()
 
@@ -231,12 +199,8 @@ class CameraPreview(QWidget):
         else:
             painter.setPen(QColor(C["muted"]))
             painter.setFont(QFont("Segoe UI", 13))
-<<<<<<< HEAD
-            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self.message)
-=======
             flags = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap
             painter.drawText(rect.adjusted(12, 0, -12, 0), int(flags), self.message)
->>>>>>> 77017d18177235cca273849013d376c36475f3e8
 
         if self.live:
             badge = QRectF(self.width() - 134, 12, 122, 34)
@@ -251,10 +215,6 @@ class CameraPreview(QWidget):
         painter.end()
 
 
-<<<<<<< HEAD
-class PonteWindow(QMainWindow):
-    """Controla câmera e interface. Tradução/voz continuam em demonstração."""
-=======
 def camera_candidates(index):
     if sys.platform != "win32":
         yield (max(index, 0), cv2.CAP_ANY, f"Dispositivo {max(index, 0)}", False)
@@ -345,34 +305,134 @@ class CameraWorker(QThread):
         return bool(((sample[..., 1] >= 230) & (sample[..., 0] <= 25) & (sample[..., 2] <= 25)).all())
 
 
-class PonteWindow(QMainWindow):
->>>>>>> 77017d18177235cca273849013d376c36475f3e8
+def image_as_array(image, image_format, channels):
+    """Copia pixels do QImage respeitando o alinhamento das linhas do Qt."""
+    converted = image.convertToFormat(image_format)
+    rows = np.frombuffer(converted.constBits(), dtype=np.uint8).reshape(
+        converted.height(), converted.bytesPerLine()
+    )
+    return rows[:, :converted.width() * channels].reshape(
+        converted.height(), converted.width(), channels
+    ).copy()
 
-    EXEMPLOS = ["Olá, tudo bem?", "Eu quero água.", "Obrigado.", "Bom dia!", "Preciso de ajuda."]
+
+class VideoRecordingError(RuntimeError):
+    pass
+
+
+def write_video(path, frames, duration):
+    """Cria um MP4 com duração próxima à captura; nunca usa um nome compartilhado."""
+    if len(frames) < 3:
+        raise VideoRecordingError("Poucos quadros capturados.")
+    width = frames[0].width() // 2 * 2
+    height = frames[0].height() // 2 * 2
+    if width < 2 or height < 2:
+        raise VideoRecordingError("Imagem inválida.")
+    fps = max(1.0, min(30.0, len(frames) / max(duration, 0.1)))
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
+    try:
+        if not writer.isOpened():
+            raise VideoRecordingError("Não foi possível criar o vídeo.")
+        for image in frames:
+            frame = image_as_array(image, QImage.Format.Format_BGR888, 3)
+            if frame.shape[:2] != (height, width):
+                frame = cv2.resize(frame, (width, height))
+            writer.write(frame)
+    finally:
+        writer.release()
+    if not path.is_file() or path.stat().st_size == 0:
+        raise VideoRecordingError("O vídeo não foi gravado.")
+
+
+def safe_ai_error(exc):
+    """Não exibe mensagens brutas do SDK, que podem conter credenciais."""
+    name = type(exc).__name__
+    code = str(getattr(exc, "code", ""))
+    if isinstance(exc, ModuleNotFoundError) or isinstance(exc, ImportError):
+        return "Dependências da IA ausentes. Execute Iniciar_PONTE.bat."
+    if isinstance(exc, VideoRecordingError):
+        return "Não foi possível gravar o vídeo local. Confira a câmera e o OpenCV."
+    if isinstance(exc, ValueError):
+        return "Confira a configuração da IA e o GEMINI_API_TOKEN no arquivo .env."
+    if code in ("400", "401", "403"):
+        return "Requisição rejeitada. Confira chave, permissões e configuração do Gemini."
+    if code == "404":
+        return "Modelo Gemini indisponível. Confira o modelo em ai_service.py."
+    if code == "429":
+        return "Limite de uso da API atingido. Tente novamente mais tarde."
+    return f"Falha na comunicação com a IA ({name}). Confira rede e configuração."
+
+
+class AIWorker(QThread):
+    completed = Signal(bool, str, float)
+
+    def __init__(self, parent, frames=None, duration=0.0):
+        super().__init__(parent)
+        self.frames = frames
+        self.duration = duration
+
+    def run(self):
+        started = monotonic()
+        service = None
+        ok, result = False, "Falha na IA."
+        try:
+            # Importação tardia: a interface abre mesmo sem SDK ou sem token.
+            from ai_service import AIService
+            service = AIService()
+            if self.frames is None:
+                response = service.client.models.generate_content(
+                    model=service.model, contents="Responda apenas: OK"
+                )
+                ok = bool(response.text and response.text.strip())
+                result = "Gemini respondeu." if ok else "O Gemini não retornou texto."
+            else:
+                with tempfile.TemporaryDirectory(prefix="ponte_") as folder:
+                    path = Path(folder) / "sinal.mp4"
+                    write_video(path, self.frames, self.duration)
+                    response = service.translate_sign_language_video(str(path))
+                    result = response.strip() if isinstance(response, str) else ""
+                    ok = bool(result) and not result.casefold().startswith("erro")
+                    if not ok:
+                        # AIService pode devolver uma exceção em texto: nunca mostrá-la.
+                        result = "Não foi possível traduzir. Confira a chave, a cota e o modelo do Gemini."
+        except Exception as exc:
+            result = safe_ai_error(exc)
+        finally:
+            self.frames = None
+            if service is not None:
+                try:
+                    service.client.close()
+                except Exception:
+                    pass
+        self.completed.emit(ok, result, monotonic() - started)
+
+
+class PonteWindow(QMainWindow):
+
+    RECORD_SECONDS = 3.0
+    SAMPLE_FPS = 12.0
+    AUTO_COOLDOWN = 2.0
 
     def __init__(self):
         super().__init__()
         self.setWindowTitle("PONTE — Tradutor de Libras com IA (Interface)")
         self.setWindowIcon(QIcon(str(ASSETS_DIR / "ponte_icon.png")))
-<<<<<<< HEAD
-        self.setMinimumSize(1050, 720)
-        self.resize(1390, 820)
-        self.running = False
-        self.example_index = 0
-        self.history: list[tuple[str, str]] = []
-        self.camera_index = 0  # Mesmo índice de teste_camera.py; pode mudar em Configurações.
-        self.camera_capture = None
-        self.failed_frames = 0
-        self.camera_timer = QTimer(self)
-        self.camera_timer.setInterval(40)  # Aproximadamente 25 quadros por segundo.
-        self.camera_timer.timeout.connect(self._update_camera_frame)
-        self._build_ui()
-        self._refresh_history()
-=======
         self.setMinimumSize(800, 480)
         self.resize(1200, 760)
-        self.example_index = 0
         self.history: list[tuple[str, str]] = []
+        self.ai_worker = None
+        self.ai_ready = False
+        self.recording = False
+        self.record_frames = []
+        self.record_started = 0.0
+        self.last_sample = 0.0
+        self.last_motion_sample = 0.0
+        self.previous_gray = None
+        self.motion_hits = 0
+        self.next_auto_at = 0.0
+        self.record_timer = QTimer(self)
+        self.record_timer.setSingleShot(True)
+        self.record_timer.timeout.connect(self._finish_recording)
         self.settings = QSettings("PONTE", "PONTE")
         self.camera_index = self.settings.value("camera/selection", -1, type=int)
         self.camera_name = ""
@@ -394,20 +454,17 @@ class PonteWindow(QMainWindow):
         self._refresh_demo_controls()
         if self.voice.state() == QTextToSpeech.State.Error:
             self.voice_info.setText("Confira as vozes instaladas no sistema.")
->>>>>>> 77017d18177235cca273849013d376c36475f3e8
+        self._refresh_ai_controls()
+        QTimer.singleShot(0, self.check_ai)
 
     def _build_ui(self):
         root = QWidget()
         root.setObjectName("root")
-<<<<<<< HEAD
-        self.setCentralWidget(root)
-=======
         scroll_area = QScrollArea()
         scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         scroll_area.setWidgetResizable(True)
         scroll_area.setWidget(root)
         self.setCentralWidget(scroll_area)
->>>>>>> 77017d18177235cca273849013d376c36475f3e8
         all_layout = QVBoxLayout(root)
         all_layout.setContentsMargins(20, 18, 20, 18)
         all_layout.setSpacing(16)
@@ -415,18 +472,12 @@ class PonteWindow(QMainWindow):
         # CABEÇALHO ---------------------------------------------------------
         header = QFrame()
         header.setObjectName("header")
-<<<<<<< HEAD
-        header_row = QHBoxLayout(header)
-        header_row.setContentsMargins(6, 0, 6, 0)
-        header_row.setSpacing(20)
-=======
         self.header_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, header)
         self.header_layout.setContentsMargins(6, 0, 6, 0)
         self.header_layout.setSpacing(12)
         header_row = QHBoxLayout()
         header_row.setSpacing(14)
         self.header_layout.addLayout(header_row, 1)
->>>>>>> 77017d18177235cca273849013d376c36475f3e8
 
         logo = QLabel()
         logo.setPixmap(QPixmap(str(ASSETS_DIR / "ponte_icon.png")).scaled(
@@ -442,17 +493,7 @@ class PonteWindow(QMainWindow):
         header_row.addWidget(brand)
         header_row.addStretch(1)
         camera_pill, self.camera_status_text = status_pill("◉", "Câmera: desligada")
-        ai_pill, _ = status_pill("◇", "IA: desconectada")
-<<<<<<< HEAD
-        voice_pill, _ = status_pill("♪", "Voz: desconectada")
-        header_row.addWidget(camera_pill)
-        header_row.addWidget(ai_pill)
-        header_row.addWidget(voice_pill)
-        all_layout.addWidget(header)
-
-        # CONTEÚDO: DIVISÃO ESQUERDA/DIREITA -------------------------------
-        columns = QHBoxLayout()
-=======
+        ai_pill, self.ai_status_text = status_pill("◇", "IA: não verificada")
         voice_pill, self.voice_status_text = status_pill("♪", "Voz: local")
         status_row = QHBoxLayout()
         status_row.setSpacing(8)
@@ -465,7 +506,6 @@ class PonteWindow(QMainWindow):
         # CONTEÚDO: DIVISÃO ESQUERDA/DIREITA -------------------------------
         columns = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self.columns = columns
->>>>>>> 77017d18177235cca273849013d376c36475f3e8
         columns.setSpacing(15)
         all_layout.addLayout(columns, 1)
 
@@ -474,13 +514,9 @@ class PonteWindow(QMainWindow):
         camera_col.addWidget(section_title("▣  Pré-visualização da câmera"))
         self.camera = CameraPreview()
         camera_col.addWidget(self.camera, 1)
-<<<<<<< HEAD
-        self.camera_info = text_label("●  Câmera desligada — clique em Iniciar", 10, False, C["muted"])
-=======
         self.camera_info = text_label(self._camera_selection_text(), 10, False, C["muted"])
         self.camera_info.setTextFormat(Qt.TextFormat.PlainText)
         self.camera_info.setWordWrap(True)
->>>>>>> 77017d18177235cca273849013d376c36475f3e8
         camera_col.addWidget(self.camera_info)
         columns.addWidget(camera_card, 47)
 
@@ -496,7 +532,7 @@ class PonteWindow(QMainWindow):
         head_row.setContentsMargins(22, 13, 20, 13)
         head_row.addWidget(text_label("Tradução", 18, True, "white"))
         head_row.addStretch()
-        head_row.addWidget(text_label("MODO DEMONSTRAÇÃO", 9, True, "#d6fbf4"))
+        head_row.addWidget(text_label("GEMINI • LIBRAS", 9, True, "#d6fbf4"))
         translation_col.addWidget(translation_head)
 
         translation_area = QVBoxLayout()
@@ -504,26 +540,28 @@ class PonteWindow(QMainWindow):
         translation_area.setSpacing(8)
         self.translation_text = text_label("Aguardando tradução...", 24, True, C["navy"])
         self.translation_text.setWordWrap(True)
+        self.translation_text.setTextFormat(Qt.TextFormat.PlainText)
         self.translation_text.setMinimumHeight(60)
         translation_area.addWidget(self.translation_text)
-<<<<<<< HEAD
-        self.translation_hint = text_label("Nenhum vídeo foi enviado à IA.", 10, False, C["muted"])
-=======
-        self.translation_hint = text_label("Use “Simular tradução” para testar a interface.", 10, False, C["muted"])
+        self.translation_hint = text_label("Verificando o Gemini…", 10, False, C["muted"])
         self.translation_hint.setWordWrap(True)
->>>>>>> 77017d18177235cca273849013d376c36475f3e8
+        self.translation_hint.setTextFormat(Qt.TextFormat.PlainText)
         translation_area.addWidget(self.translation_hint)
         control_row = QHBoxLayout()
-        control_row.addStretch()
-        self.simulate_button = QPushButton("▶  Simular tradução")
-        self.simulate_button.setObjectName("simulate")
-<<<<<<< HEAD
-        self.simulate_button.setEnabled(False)
-=======
->>>>>>> 77017d18177235cca273849013d376c36475f3e8
-        self.simulate_button.clicked.connect(self.simulate_translation)
-        control_row.addWidget(self.simulate_button)
+        self.connect_button = QPushButton("Testar IA")
+        self.connect_button.clicked.connect(self.check_ai)
+        control_row.addWidget(self.connect_button)
+        self.translate_button = QPushButton("▶  Traduzir sinal")
+        self.translate_button.setObjectName("simulate")
+        self.translate_button.clicked.connect(self.start_recording)
+        control_row.addWidget(self.translate_button, 1)
         translation_area.addLayout(control_row)
+        self.auto_checkbox = QCheckBox("Traduzir automaticamente ao detectar movimento")
+        self.auto_checkbox.toggled.connect(self._auto_toggled)
+        translation_area.addWidget(self.auto_checkbox)
+        privacy = text_label("A tradução envia um vídeo de 3 segundos ao Gemini. Ative somente com autorização de quem aparece na câmera.", 9, False, C["muted"])
+        privacy.setWordWrap(True)
+        translation_area.addWidget(privacy)
         translation_col.addLayout(translation_area)
         right.addWidget(translation_card, 4)
 
@@ -535,13 +573,9 @@ class PonteWindow(QMainWindow):
         audio_info = QVBoxLayout()
         audio_info.setSpacing(2)
         audio_info.addWidget(text_label("Saída de voz", 15, True, C["navy"]))
-<<<<<<< HEAD
-        audio_info.addWidget(text_label("Reprodução de texto em áudio", 10, False, C["muted"]))
-=======
         self.voice_info = text_label("Leitura da frase pelo sistema", 10, False, C["muted"])
         self.voice_info.setWordWrap(True)
         audio_info.addWidget(self.voice_info)
->>>>>>> 77017d18177235cca273849013d376c36475f3e8
         audio_row.addLayout(audio_info)
         audio_row.addStretch()
         self.voice_button = QPushButton("▶  Reproduzir")
@@ -555,7 +589,7 @@ class PonteWindow(QMainWindow):
         right.addLayout(info_row, 4)
 
         history_card, history_col = card_layout(spacing=10)
-        history_col.addWidget(section_title("◷  Histórico", "Últimas demonstrações"))
+        history_col.addWidget(section_title("◷  Histórico", "Últimas traduções"))
         self.history_container = QVBoxLayout()
         self.history_container.setSpacing(7)
         history_col.addLayout(self.history_container)
@@ -573,7 +607,7 @@ class PonteWindow(QMainWindow):
         time_layout.addWidget(self.time_label)
         time_col.addWidget(time_frame)
         time_col.addStretch()
-        time_col.addWidget(text_label("Somente ilustrativo", 9, False, C["muted"]))
+        time_col.addWidget(text_label("Envio e processamento", 9, False, C["muted"]))
         info_row.addWidget(time_card, 35)
 
         # AÇÕES PRINCIPAIS -------------------------------------------------
@@ -604,26 +638,20 @@ class PonteWindow(QMainWindow):
         all_layout.addWidget(controls)
 
         notice = text_label(
-<<<<<<< HEAD
-            "Câmera real disponível • A tradução e a saída de voz ainda são demonstrações.",
-=======
-            "A demonstração usa frases de exemplo. A voz lê a frase exibida.",
->>>>>>> 77017d18177235cca273849013d376c36475f3e8
+            "Tradução estimada por IA; pode conter erros. Confira o resultado antes de usar.",
             9, False, C["muted"]
         )
         notice.setAlignment(Qt.AlignmentFlag.AlignCenter)
         all_layout.addWidget(notice)
 
-<<<<<<< HEAD
-=======
     def resizeEvent(self, event):
         super().resizeEvent(event)
         direction = (QBoxLayout.Direction.LeftToRight if event.size().width() >= 1080
                      else QBoxLayout.Direction.TopToBottom)
-        self.header_layout.setDirection(direction)
-        self.columns.setDirection(direction)
+        if hasattr(self, "header_layout") and hasattr(self, "columns"):
+            self.header_layout.setDirection(direction)
+            self.columns.setDirection(direction)
 
->>>>>>> 77017d18177235cca273849013d376c36475f3e8
     def _refresh_history(self):
         # Remove widgets antigos; cria linhas a partir do histórico atual.
         while self.history_container.count():
@@ -632,15 +660,11 @@ class PonteWindow(QMainWindow):
             if w is not None:
                 w.deleteLater()
         if not self.history:
-            empty = text_label("As traduções de demonstração aparecerão aqui.", 10, False, C["muted"])
+            empty = text_label("As traduções aparecerão aqui.", 10, False, C["muted"])
             empty.setWordWrap(True)
             self.history_container.addWidget(empty)
             return
-<<<<<<< HEAD
-        for phrase, moment in self.history[:3]:
-=======
         for phrase, moment in self.history:
->>>>>>> 77017d18177235cca273849013d376c36475f3e8
             row = QFrame()
             row.setObjectName("historyItem")
             line = QHBoxLayout(row)
@@ -648,143 +672,16 @@ class PonteWindow(QMainWindow):
             line.setSpacing(8)
             txt = text_label(phrase, 11, False, C["text"])
             txt.setWordWrap(True)
+            txt.setTextFormat(Qt.TextFormat.PlainText)
             line.addWidget(txt, 1)
             line.addWidget(text_label(moment, 9, False, C["muted"]))
             self.history_container.addWidget(row)
 
     def start_camera(self):
-<<<<<<< HEAD
-        """Abre a webcam do Windows, sem usar cv2.imshow()."""
-        if self.running:
-            return
-
-        backend = cv2.CAP_DSHOW if sys.platform.startswith("win") else cv2.CAP_ANY
-        capture = cv2.VideoCapture(self.camera_index, backend)
-        if not capture.isOpened():
-            capture.release()
-            capture = cv2.VideoCapture(self.camera_index)
-        if not capture.isOpened():
-            capture.release()
-            self.camera_status_text.setText("Câmera: indisponível")
-            self.camera_info.setText("●  Não foi possível abrir a câmera")
-            QMessageBox.warning(
-                self, "Câmera não encontrada",
-                f"Não consegui abrir a câmera {self.camera_index}.\n\n"
-                "Verifique se a câmera conectada do celular está ativa no Windows, "
-                "feche outros programas que possam estar usando-a ou escolha "
-                "outro número em Configurações."
-            )
-            return
-
-        self.camera_capture = capture
-        self.failed_frames = 0
-        self.running = True
-        self.start_button.setEnabled(False)
-        self.pause_button.setEnabled(True)
-        self.simulate_button.setEnabled(True)
-        self.camera_status_text.setText("Câmera: conectada")
-        self.camera_info.setText("●  Câmera ligada — aguardando imagem...")
-        self.translation_hint.setText("Câmera ativa. A tradução da IA ainda não está conectada.")
-        self.camera_timer.start()
-
-    def _update_camera_frame(self):
-        """Lê um quadro por ciclo do Qt; não abre uma segunda janela."""
-        if not self.running or self.camera_capture is None:
-            return
-        try:
-            success, frame = self.camera_capture.read()
-        except cv2.error:
-            success, frame = False, None
-
-        if not success or frame is None:
-            self.failed_frames += 1
-            if self.failed_frames >= 12:
-                self.pause_camera()
-                self.camera_status_text.setText("Câmera: sinal perdido")
-                self.camera_info.setText("●  Conexão com a câmera interrompida")
-                QMessageBox.warning(
-                    self, "Conexão interrompida",
-                    "Não estou recebendo imagem da câmera.\n"
-                    "Confira a conexão com o celular e clique em Iniciar novamente."
-                )
-            return
-
-        self.failed_frames = 0
-        self.camera.show_frame(frame)
-        self.camera_info.setText("●  Transmissão ao vivo — webcam conectada")
-
-    def _release_camera(self):
-        """Libera a câmera para outros programas e para o Windows."""
-        self.camera_timer.stop()
-        if self.camera_capture is not None:
-            self.camera_capture.release()
-            self.camera_capture = None
-        self.running = False
-
-    def pause_camera(self):
-        self._release_camera()
-        self.camera.show_placeholder("Câmera pausada\nClique em Iniciar para retomar.")
-        self.start_button.setEnabled(True)
-        self.pause_button.setEnabled(False)
-        self.simulate_button.setEnabled(False)
-        self.camera_status_text.setText("Câmera: pausada")
-        self.camera_info.setText("●  Captura pausada — câmera liberada")
-        self.translation_hint.setText("Captura pausada. A IA ainda não está conectada.")
-
-    def simulate_translation(self):
-        if not self.running:
-            return
-        phrase = self.EXEMPLOS[self.example_index % len(self.EXEMPLOS)]
-        self.example_index += 1
-        self.translation_text.setText(phrase)
-        self.translation_hint.setText("Exemplo simulado • não reconhecido pela IA")
-        self.time_label.setText("2,1 s")
-        self.history.insert(0, (phrase, datetime.now().strftime("%H:%M")))
-        self._refresh_history()
-
-    def clear_demo(self):
-        self.example_index = 0
-        self.history.clear()
-        self.translation_text.setText("Aguardando tradução...")
-        self.translation_hint.setText(
-            "Use “Simular tradução” para testar a interface." if self.running
-            else "Nenhum vídeo foi enviado à IA."
-        )
-        self.time_label.setText("—")
-        self._refresh_history()
-
-    def reproduce(self):
-        QMessageBox.information(
-            self, "Saída de voz — próxima etapa",
-            "Este botão já está preparado na interface.\n\n"
-            "Na integração, ele chamará o método speak() do voice_service.py.\n"
-            "Por enquanto, não reproduz áudio."
-        )
-
-    def show_settings(self):
-        """Permite selecionar o índice do dispositivo (0, 1, 2...)."""
-        if self.running:
-            QMessageBox.information(self, "Configurações", "Pause a câmera antes de trocar o dispositivo.")
-            return
-        index, confirmed = QInputDialog.getInt(
-            self, "Configurações da câmera",
-            "Número da câmera (0 a 9):", self.camera_index, 0, 9
-        )
-        if confirmed:
-            self.camera_index = index
-            self.camera_status_text.setText(f"Câmera: dispositivo {index}")
-            self.camera_info.setText(f"●  Dispositivo {index} selecionado — clique em Iniciar")
-            self.camera.show_placeholder("Câmera desligada\nClique em Iniciar para exibir a imagem.")
-
-    def closeEvent(self, event):
-        self._release_camera()
-        super().closeEvent(event)
-
-
-=======
         if self.camera_worker is not None:
             return
         self.camera_error = ""
+        self._reset_motion()
         self.camera_worker = CameraWorker(self.camera_index, self)
         self.camera_worker.trying.connect(self._trying_camera)
         self.camera_worker.frame_ready.connect(self._show_camera_frame)
@@ -801,27 +698,38 @@ class PonteWindow(QMainWindow):
     def _trying_camera(self, name):
         if not self.pause_button.isEnabled():
             return
+        self._cancel_recording("Gravação interrompida: câmera reconectando.")
+        self._reset_motion()
         self.camera_name = name
         self.camera_status_text.setText("Câmera: conectando")
         self.camera_info.setText(f"Testando {name}…")
         self.camera.show_placeholder("Conectando à câmera…")
+        self._refresh_ai_controls()
 
     def _show_camera_frame(self, frame):
         if not self.pause_button.isEnabled() or self.camera_error:
             return
-        if not self.camera.live:
+        first_frame = not self.camera.live
+        if first_frame:
             self.camera_status_text.setText("Câmera: conectada")
             self.camera_info.setText(f"Ao vivo • {self.camera_name}")
         self.camera.show_frame(frame)
+        if first_frame:
+            self._refresh_ai_controls()
+        self._process_frame(frame)
 
     def pause_camera(self):
         if self.camera_worker is None:
             return
         self.camera_worker.requestInterruption()
+        self._cancel_recording("Gravação cancelada.")
+        self.auto_checkbox.setChecked(False)
+        self._reset_motion()
         self.pause_button.setEnabled(False)
         self.camera_status_text.setText("Câmera: pausando")
         self.camera_info.setText("Liberando o dispositivo…")
         self.camera.show_placeholder("Pausando a câmera…")
+        self._refresh_ai_controls()
 
     def _camera_failed(self, message):
         if self.pause_button.isEnabled():
@@ -830,8 +738,12 @@ class PonteWindow(QMainWindow):
     def _camera_finished(self):
         self.camera_worker.deleteLater()
         self.camera_worker = None
+        self._cancel_recording("Gravação interrompida.")
+        self.auto_checkbox.setChecked(False)
+        self._reset_motion()
         if self.closing:
-            self.close()
+            if self.ai_worker is None:
+                self.close()
             return
         self.start_button.setEnabled(True)
         self.pause_button.setEnabled(False)
@@ -844,27 +756,158 @@ class PonteWindow(QMainWindow):
             self.camera_status_text.setText("Câmera: pausada")
             self.camera_info.setText("Captura pausada • dispositivo liberado")
             self.camera.show_placeholder("Câmera pausada\nClique em Iniciar para retomar.")
+        self._refresh_ai_controls()
 
-    def simulate_translation(self):
+    def _refresh_ai_controls(self):
+        live = self.camera.live and self.camera_worker is not None and self.pause_button.isEnabled()
+        idle = self.ai_worker is None and not self.recording and not self.closing
+        self.connect_button.setEnabled(idle)
+        self.translate_button.setEnabled(live and self.ai_ready and idle)
+        # Permite desmarcar durante uma tradução, sem cancelar o envio em curso.
+        self.auto_checkbox.setEnabled((live and self.ai_ready and not self.closing)
+                                      or self.auto_checkbox.isChecked())
+        self.clear_button.setEnabled(bool(self.history) and idle)
+
+    def check_ai(self):
+        if self.ai_worker is not None or self.recording or self.closing:
+            return
+        self.ai_ready = False
+        self.auto_checkbox.setChecked(False)
+        self.ai_status_text.setText("IA: verificando")
+        self.translation_hint.setText("Testando a conexão com o Gemini…")
+        self._launch_ai()
+
+    def _launch_ai(self, frames=None, duration=0.0):
+        self.ai_worker = AIWorker(self, frames, duration)
+        self.ai_worker.completed.connect(self._ai_completed)
+        self.ai_worker.finished.connect(self._ai_finished)
+        self._refresh_ai_controls()
+        self.ai_worker.start()
+
+    def _ai_completed(self, ok, result, elapsed):
+        if self.closing:
+            return
+        if not ok:
+            self.ai_ready = False
+            self.auto_checkbox.setChecked(False)
+            self.ai_status_text.setText("IA: falha")
+            self.translation_hint.setText(result + " Use Testar IA para tentar novamente.")
+            return
+        self.ai_ready = True
+        self.ai_status_text.setText("IA: conectada")
+        if self.ai_worker.duration <= 0:
+            self.translation_hint.setText("Gemini conectado. Inicie a câmera e clique em Traduzir sinal.")
+            return
         self.voice.stop()
-        self.voice_info.setText("Leitura da frase pelo sistema")
-        phrase = self.EXEMPLOS[self.example_index % len(self.EXEMPLOS)]
-        self.example_index += 1
-        self.translation_text.setText(phrase)
-        self.translation_hint.setText("Frase de demonstração")
-        self.time_label.setText("2,1 s")
-        self.history.insert(0, (phrase, datetime.now().strftime("%H:%M")))
+        self.translation_text.setText(result)
+        self.translation_hint.setText("Resultado gerado pelo Gemini. Confira a tradução.")
+        self.time_label.setText(f"{elapsed:.1f} s".replace(".", ","))
+        self.history.insert(0, (result, datetime.now().strftime("%H:%M")))
         del self.history[3:]
         self._refresh_history()
         self._refresh_demo_controls()
 
+    def _ai_finished(self):
+        self.ai_worker.deleteLater()
+        self.ai_worker = None
+        self._reset_motion()
+        self.next_auto_at = monotonic() + self.AUTO_COOLDOWN
+        if self.closing:
+            if self.camera_worker is None:
+                self.close()
+            return
+        self._refresh_ai_controls()
+
+    def _reset_motion(self):
+        self.previous_gray = None
+        self.motion_hits = 0
+        self.last_motion_sample = 0.0
+
+    def _auto_toggled(self, enabled):
+        self._reset_motion()
+        if enabled:
+            self.next_auto_at = monotonic() + 1.0
+            if not self.recording and self.ai_worker is None:
+                self.translation_hint.setText("Modo automático ativo. Faça o sinal diante da câmera.")
+        elif not self.recording and self.ai_worker is None and self.ai_ready:
+            self.translation_hint.setText("Modo manual. Clique em Traduzir sinal.")
+        self._refresh_ai_controls()
+
+    def start_recording(self):
+        if (not self.ai_ready or self.ai_worker is not None or self.recording
+                or self.camera_worker is None or not self.camera.live
+                or not self.pause_button.isEnabled() or self.closing):
+            return
+        self.record_frames = []
+        self.record_started = monotonic()
+        self.last_sample = 0.0
+        self.recording = True
+        self.ai_status_text.setText("IA: gravando")
+        self.translation_hint.setText("Gravando 3 segundos… Faça o sinal agora.")
+        self.record_timer.start(int(self.RECORD_SECONDS * 1000))
+        self._refresh_ai_controls()
+
+    def _process_frame(self, frame):
+        now = monotonic()
+        if self.recording:
+            if (len(self.record_frames) < int(self.RECORD_SECONDS * self.SAMPLE_FPS) + 1
+                    and now - self.last_sample >= 1.0 / self.SAMPLE_FPS):
+                scaled = frame.scaled(960, 720, Qt.AspectRatioMode.KeepAspectRatio,
+                                      Qt.TransformationMode.SmoothTransformation)
+                self.record_frames.append(scaled)
+                self.last_sample = now
+            return
+        if (not self.auto_checkbox.isChecked() or not self.ai_ready or self.ai_worker is not None
+                or now < self.next_auto_at or now - self.last_motion_sample < 0.1):
+            return
+        self.last_motion_sample = now
+        # Detecção aproximada de movimento, não de sinais: a interpretação é do Gemini.
+        reduced = frame.scaled(160, 120, Qt.AspectRatioMode.IgnoreAspectRatio)
+        gray = image_as_array(reduced, QImage.Format.Format_Grayscale8, 1)[:, :, 0]
+        gray = cv2.GaussianBlur(gray, (5, 5), 0)
+        if self.previous_gray is not None:
+            diff = cv2.absdiff(self.previous_gray, gray)
+            changed = np.count_nonzero(diff > 25) / diff.size
+            self.motion_hits = self.motion_hits + 1 if changed > 0.04 else 0
+        self.previous_gray = gray
+        if self.motion_hits >= 2:
+            self._reset_motion()
+            self.start_recording()
+
+    def _finish_recording(self):
+        if not self.recording:
+            return
+        duration = monotonic() - self.record_started
+        frames, self.record_frames = self.record_frames, []
+        self.recording = False
+        if len(frames) < 3:
+            self.ai_status_text.setText("IA: conectada")
+            self.translation_hint.setText("Poucos quadros capturados. Confira a câmera e tente novamente.")
+            self.next_auto_at = monotonic() + self.AUTO_COOLDOWN
+            self._refresh_ai_controls()
+            return
+        self.ai_status_text.setText("IA: traduzindo")
+        self.translation_hint.setText("Enviando o vídeo e aguardando a tradução…")
+        self._launch_ai(frames, duration)
+
+    def _cancel_recording(self, message):
+        if not self.recording:
+            return
+        self.record_timer.stop()
+        self.recording = False
+        self.record_frames.clear()
+        self.ai_status_text.setText("IA: conectada" if self.ai_ready else "IA: não verificada")
+        self.translation_hint.setText(message)
+        self._refresh_ai_controls()
+
     def clear_demo(self):
+        if self.recording or self.ai_worker is not None:
+            return
         self.voice.stop()
         self.voice_info.setText("Leitura da frase pelo sistema")
-        self.example_index = 0
         self.history.clear()
         self.translation_text.setText("Aguardando tradução...")
-        self.translation_hint.setText("Use “Simular tradução” para testar a interface.")
+        self.translation_hint.setText("Clique em Traduzir sinal." if self.ai_ready else "Use Testar IA para conectar.")
         self.time_label.setText("—")
         self._refresh_history()
         self._refresh_demo_controls()
@@ -876,7 +919,7 @@ class PonteWindow(QMainWindow):
         self.voice_status_text.setText("Voz: local" if available else "Voz: indisponível")
         self.voice_button.setText("■  Parar" if playing else "▶  Reproduzir")
         self.voice_button.setEnabled(available and bool(self.history))
-        self.clear_button.setEnabled(bool(self.history))
+        self._refresh_ai_controls()
 
     def _voice_error(self, _reason, _message):
         self.voice_info.setText("Falha na reprodução. Confira as vozes instaladas no sistema.")
@@ -910,9 +953,14 @@ class PonteWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.voice.stop()
-        if self.camera_worker is not None:
-            self.closing = True
-            self.pause_camera()
+        self.closing = True
+        self._cancel_recording("Gravação cancelada.")
+        if self.camera_worker is not None or self.ai_worker is not None:
+            self.auto_checkbox.setChecked(False)
+            if self.camera_worker is not None and not self.camera_worker.isInterruptionRequested():
+                self.pause_camera()
+            if self.ai_worker is not None:
+                self.translation_hint.setText("Encerrando após a requisição em andamento…")
             self.centralWidget().setEnabled(False)
             event.ignore()
             return
@@ -920,7 +968,6 @@ class PonteWindow(QMainWindow):
 
 
 
->>>>>>> 77017d18177235cca273849013d376c36475f3e8
 def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")

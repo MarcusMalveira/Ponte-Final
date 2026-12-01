@@ -1,46 +1,70 @@
 import os
 import time
-import warnings
+from pathlib import Path
 from dotenv import load_dotenv
+from google import genai
 
-
-warnings.filterwarnings("ignore")
-import google.generativeai as genai
 
 class AIService:
+
     def __init__(self):
-        
-        load_dotenv()
+        load_dotenv(Path(__file__).resolve().parent / ".env", override=True)
+
         api_token = os.getenv("GEMINI_API_TOKEN")
-        
+
         if not api_token:
-            raise ValueError("Token não encontrado. Verifique se o arquivo .env contém GEMINI_API_TOKEN.")
-        
-        genai.configure(api_key=api_token)
-        
-        self.model = genai.GenerativeModel('gemini-1.5-flash')
+            raise ValueError("Token não encontrado no arquivo .env.")
+
+        self.client = genai.Client(api_key=api_token)
+        self.model = "gemini-3.5-flash-lite"
 
     def translate_sign_language_video(self, video_path):
+
+        video_file = None
+
         try:
             print("Fazendo upload do vídeo para a IA...")
-            video_file = genai.upload_file(path=video_path)
-            
-            
-            while video_file.state.name == 'PROCESSING':
+
+            video_file = self.client.files.upload(file=video_path)
+
+            deadline = time.monotonic() + 120
+
+            while video_file.state.name == "PROCESSING":
+
+                if time.monotonic() >= deadline:
+                    return "Erro: Tempo de processamento excedido."
+
                 time.sleep(2)
-                video_file = genai.get_file(video_file.name)
-                
-            if video_file.state.name == 'FAILED':
-                genai.delete_file(video_file.name)
-                return "Erro: O Google não conseguiu processar o vídeo."
-            
+
+                video_file = self.client.files.get(
+                    name=video_file.name
+                )
+
+            if video_file.state.name != "ACTIVE":
+                return "Erro: Não foi possível processar o vídeo."
+
             print("Vídeo processado. Traduzindo sinal...")
-            prompt = "Este vídeo contém uma pessoa fazendo um sinal de língua de sinais. Traduza o movimento para uma palavra ou frase curta em português. Responda apenas com a tradução."
-            
-            response = self.model.generate_content([prompt, video_file])
-            genai.delete_file(video_file.name)
-            
-            return response.text.strip()
-            
+
+            prompt = (
+                "Analise os sinais de Libras presentes neste vídeo. "
+                "Traduza para uma palavra ou frase curta em português. "
+                "Se não reconhecer o sinal, informe isso. "
+                "Não invente traduções."
+            )
+
+            response = self.client.models.generate_content(
+                model=self.model,
+                contents=[video_file, prompt]
+            )
+
+            return response.text.strip() if response.text else "Sinal não reconhecido."
+
         except Exception as e:
-            return f"Erro na IA: {e}"
+            return f"Erro na IA: {type(e).__name__}"
+
+        finally:
+            if video_file is not None:
+                try:
+                    self.client.files.delete(name=video_file.name)
+                except Exception:
+                    pass
