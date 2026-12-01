@@ -1,0 +1,15 @@
+# Ambiente virtual
+.venv/
+venv/
+
+# Credenciais
+.env
+.env.*
+!.env.example
+
+# Cache Python
+__pycache__/
+*.pyc
+
+# Arquivos temporários
+movimento_temp.mp4
